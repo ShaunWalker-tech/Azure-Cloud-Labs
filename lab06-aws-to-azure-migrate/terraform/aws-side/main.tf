@@ -1,3 +1,9 @@
+# -----------------------------------------------------------------------------
+# AWS side: the "old house"
+# A Windows Server 2022 EC2 instance in its own VPC, which Azure Migrate
+# discovers, replicates, and moves into Azure.
+# -----------------------------------------------------------------------------
+
 terraform {
   required_providers {
     aws = {
@@ -11,8 +17,10 @@ provider "aws" {
   region = var.aws_region
 }
 
+# --- Network -----------------------------------------------------------------
+
 resource "aws_vpc" "main" {
-  cidr_block           = "10.0.0.0/16"
+  cidr_block           = "10.0.0.0/16" # Azure uses 10.1.0.0/16, so the two never overlap
   enable_dns_hostnames = true
   enable_dns_support   = true
   tags                 = { Name = "vpc-migrate-${var.yourname}", project = "azure-migrate-lab" }
@@ -45,7 +53,9 @@ resource "aws_route_table_association" "main" {
   route_table_id = aws_route_table.main.id
 }
 
-# Security group names can't start with "sg-" (AWS reserves that prefix).
+# --- Security group ----------------------------------------------------------
+# Name must not start with "sg-" (AWS rejects it).
+
 resource "aws_security_group" "source_vm" {
   name        = "migrate-source-sg-${var.yourname}"
   description = "Allow HTTPS and RDP for Azure Migrate lab"
@@ -56,54 +66,28 @@ resource "aws_security_group" "source_vm" {
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = var.admin_cidrs
   }
 
-  # Lab only. In production, limit RDP to your own IP.
   ingress {
     description = "RDP for admin access"
     from_port   = 3389
     to_port     = 3389
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = var.admin_cidrs
   }
 
-  # The rules below are open only to the Azure Migrate appliance's public IP.
-  # It started as the discovery appliance's IP and was switched to the
-  # replication appliance's IP once the discovery appliance was removed.
-
-  ingress {
-    description = "WinRM from the Azure Migrate appliance"
-    from_port   = 5985
-    to_port     = 5985
-    protocol    = "tcp"
-    cidr_blocks = ["${var.migrate_appliance_ip}/32"]
-  }
-
-  # 445, 135 and the dynamic range were added for the Mobility agent push
-  # install. In the end the agent was installed by hand on the server.
-  ingress {
-    description = "SMB for Mobility agent push install"
-    from_port   = 445
-    to_port     = 445
-    protocol    = "tcp"
-    cidr_blocks = ["${var.migrate_appliance_ip}/32"]
-  }
-
-  ingress {
-    description = "WMI for Mobility agent push install"
-    from_port   = 135
-    to_port     = 135
-    protocol    = "tcp"
-    cidr_blocks = ["${var.migrate_appliance_ip}/32"]
-  }
-
-  ingress {
-    description = "WMI dynamic ports"
-    from_port   = 49152
-    to_port     = 65535
-    protocol    = "tcp"
-    cidr_blocks = ["${var.migrate_appliance_ip}/32"]
+  # WinRM is how the Azure Migrate appliances log in to inventory the server.
+  # Opened only to the appliance IP(s), never to the internet.
+  dynamic "ingress" {
+    for_each = length(var.winrm_allowed_cidrs) > 0 ? [1] : []
+    content {
+      description = "WinRM from the Azure Migrate appliance"
+      from_port   = 5985
+      to_port     = 5985
+      protocol    = "tcp"
+      cidr_blocks = var.winrm_allowed_cidrs
+    }
   }
 
   egress {
@@ -115,6 +99,11 @@ resource "aws_security_group" "source_vm" {
 
   tags = { Name = "migrate-source-sg-${var.yourname}" }
 }
+
+# --- IAM for Azure Migrate (from the lab guide) ------------------------------
+# Read-only EC2 permissions plus snapshot create/delete. The service user and
+# key below were created by the guide but not needed for the physical-server
+# path this lab used. See docs/troubleshooting.md and the README.
 
 data "aws_iam_policy_document" "assume_role" {
   statement {
@@ -159,6 +148,23 @@ resource "aws_iam_instance_profile" "migrate_profile" {
   role = aws_iam_role.migrate_role.name
 }
 
+resource "aws_iam_user" "migrate_user" {
+  name = "svc-azure-migrate-${var.yourname}"
+}
+
+resource "aws_iam_user_policy_attachment" "migrate_user_policy" {
+  user       = aws_iam_user.migrate_user.name
+  policy_arn = aws_iam_policy.migrate_policy.arn
+}
+
+# WARNING: this secret is written to terraform.tfstate in plain text.
+# terraform.tfstate is git-ignored for exactly this reason.
+resource "aws_iam_access_key" "migrate_user_key" {
+  user = aws_iam_user.migrate_user.name
+}
+
+# --- The source server -------------------------------------------------------
+
 resource "aws_instance" "source_vm" {
   ami                    = var.windows_ami
   instance_type          = var.instance_type
@@ -172,29 +178,15 @@ resource "aws_instance" "source_vm" {
     encrypted   = false
   }
 
-  # Sets the Windows Administrator password at first boot.
-  user_data = <<-EOT
+  # Runs on FIRST boot only. Avoid $, " and ` in the password: they break this
+  # script and nobody can log in. To change the password later:
+  #   terraform apply -replace="aws_instance.source_vm"
+  user_data = <<-EOF
     <powershell>
     net user Administrator "${var.admin_password}"
     </powershell>
-  EOT
+  EOF
 
   volume_tags = { Name = "vol-migrate-source-${var.yourname}", project = "azure-migrate-lab" }
   tags        = { Name = "ec2-migrate-source-${var.yourname}", project = "azure-migrate-lab" }
-}
-
-# From the lab guide. Not used in this run: the appliance logs in to Windows,
-# not to the AWS API. The access key is stored in plain text in the state file,
-# so never commit terraform.tfstate.
-resource "aws_iam_user" "migrate_user" {
-  name = "svc-azure-migrate-${var.yourname}"
-}
-
-resource "aws_iam_user_policy_attachment" "migrate_user_policy" {
-  user       = aws_iam_user.migrate_user.name
-  policy_arn = aws_iam_policy.migrate_policy.arn
-}
-
-resource "aws_iam_access_key" "migrate_user_key" {
-  user = aws_iam_user.migrate_user.name
 }
