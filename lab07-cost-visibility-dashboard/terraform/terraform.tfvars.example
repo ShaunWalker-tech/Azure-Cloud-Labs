@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars and fill in. Never commit terraform.tfvars.
+yourname    = "yourname"
+location    = "Central US"
+alert_email = "you@example.com"
