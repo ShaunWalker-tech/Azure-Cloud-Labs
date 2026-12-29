@@ -1,0 +1,14 @@
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+tfplan
+
+# Python and the deployment package
+__pycache__/
+*.pyc
+.python_packages/
+function_deploy.zip

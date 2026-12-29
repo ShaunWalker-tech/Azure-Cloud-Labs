@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars and fill in. Never commit terraform.tfvars.
+yourname    = "yourname"            # lowercase letters and numbers only
+location    = "East US"
+target_url  = "https://example.com" # must include https://
+alert_email = "you@example.com"
+alert_phone = "+15125550100"        # E.164 format
