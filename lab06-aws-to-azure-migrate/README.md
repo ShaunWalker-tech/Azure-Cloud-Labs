@@ -1,5 +1,7 @@
 # Lab 06: AWS → Azure Migration with Azure Migrate
 
+> Personal lab in my own AWS and Azure accounts, inspired by a migration I worked on professionally. The setup, timings and errors here are from the lab, not from my employer's environment.
+
 I moved a Windows Server 2022 machine from **AWS (us-east-1)** to **Azure (Central US)** with Azure Migrate. The full path was discovery, assessment, replication, a test migration, and the final cutover, with the infrastructure on both clouds built in **Terraform**.
 
 > **Result:** the migrated VM booted in Azure with the same hostname as the EC2 server (`EC2AMAZ-L2B9ONI`). The cutover job took **3 min 21 s**. Getting there took 8 days and 23 errors, all documented below.
